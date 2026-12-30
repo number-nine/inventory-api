@@ -23,6 +23,11 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Write commit messages in English, in Conventional Commits format.
 - Name the ticket in every commit of that ticket: number and slug, for example `01-register`. Example: `feat(01-register): add registration endpoint`.
 
+## Finished features
+
+- When all tickets of a feature are `Status: done`, the user marks the feature's spec (`.scratch/<feature>/spec.md`) `Status: done` too. Do not mark it on your own.
+- Do not read the spec or the tickets of a feature with `Status: done`. Read the code, `GLOSSARY.md` and `docs/adr/` instead. Read a finished spec only when the user asks for it by name.
+
 ## Code layout
 
 - Feature-based: `src/features/<feature>/`. Shared code goes in `src/shared/`. Features do not import each other directly.
