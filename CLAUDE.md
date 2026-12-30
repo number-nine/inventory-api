@@ -22,3 +22,9 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
   3. Push the commits.
 - Write commit messages in English, in Conventional Commits format.
 - Name the ticket in every commit of that ticket: number and slug, for example `01-register`. Example: `feat(01-register): add registration endpoint`.
+
+## Code layout
+
+- Feature-based: `src/features/<feature>/`. Shared code goes in `src/shared/`. Features do not import each other directly.
+- No `index.ts` barrel files. Import the exact file, with the `.js` extension. See `docs/adr/0001-feature-based-no-barrel-files.md`.
+- Name files `<feature>.<role>.ts`, for example `health.routes.ts`, `health.service.ts`, `health.test.ts`. The feature name is part of the file name, so a file is identifiable without its folder. Files outside features (`app.ts`, `server.ts`, `config.ts`, `src/shared/`) use a descriptive name.
