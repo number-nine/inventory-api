@@ -1,9 +1,25 @@
 import express from 'express';
+import { requireSession } from './features/authentication/authentication.middleware.js';
+import {
+  createAuthRouter,
+  createLoginRouter,
+} from './features/authentication/authentication.routes.js';
 import { createHealthRouter } from './features/health/health.routes.js';
 import type { Db } from './shared/db/client.js';
+import { errorHandler, notFoundHandler } from './shared/http/errors.js';
 
-export function createApp({ db }: { db: Db }) {
+export function createApp({ db, production = false }: { db: Db; production?: boolean }) {
   const app = express();
+  app.use(express.json());
+
+  // Public routers first. Everything after requireSession is protected by default.
   app.use(createHealthRouter(db));
+  app.use(createLoginRouter(db, { production }));
+
+  app.use(requireSession(db));
+  app.use(createAuthRouter());
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
   return app;
 }

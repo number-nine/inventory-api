@@ -14,7 +14,7 @@ async function main() {
   migrate(db, { migrationsFolder: './drizzle' });
   await seedFirstAdmin(db, config);
 
-  createApp({ db }).listen(config.port, () => {
+  createApp({ db, production: config.production }).listen(config.port, () => {
     console.log(`Listening on port ${config.port}`);
   });
 }
