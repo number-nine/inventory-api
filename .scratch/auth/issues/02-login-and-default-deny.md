@@ -1,6 +1,6 @@
 # 02: Login and default deny
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 01 (First Admin seed)
 
