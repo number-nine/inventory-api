@@ -62,7 +62,13 @@ describe('POST /products', () => {
     const response = await post(db, cookie, bolt);
 
     expect(response.status).toBe(201);
-    expect(response.body).toEqual({ id: 1, name: 'Bolt M8', sku: 'BOLT-8', unit: 'piece' });
+    expect(response.body).toEqual({
+      id: 1,
+      name: 'Bolt M8',
+      sku: 'BOLT-8',
+      unit: 'piece',
+      balance: 0,
+    });
   });
 
   it('trims the name and SKU and keeps the SKU as typed', async () => {
@@ -76,7 +82,13 @@ describe('POST /products', () => {
     });
 
     expect(response.status).toBe(201);
-    expect(response.body).toEqual({ id: 1, name: 'Flour', sku: 'aB-1_2.3/4', unit: 'kilogram' });
+    expect(response.body).toEqual({
+      id: 1,
+      name: 'Flour',
+      sku: 'aB-1_2.3/4',
+      unit: 'kilogram',
+      balance: 0,
+    });
   });
 
   it('accepts a name of 200 and an SKU of 64 characters', async () => {
@@ -138,9 +150,9 @@ describe('GET /products', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual([
-      { id: 3, name: 'First', sku: 'A-1', unit: 'piece' },
-      { id: 2, name: 'Second', sku: 'b-1', unit: 'kilogram' },
-      { id: 1, name: 'Third', sku: 'C-1', unit: 'piece' },
+      { id: 3, name: 'First', sku: 'A-1', unit: 'piece', balance: 0 },
+      { id: 2, name: 'Second', sku: 'b-1', unit: 'kilogram', balance: 0 },
+      { id: 1, name: 'Third', sku: 'C-1', unit: 'piece', balance: 0 },
     ]);
   });
 });
@@ -154,7 +166,7 @@ describe('GET /products/:id', () => {
     const response = await request(createApp({ db })).get('/products/1').set('Cookie', cookie);
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ id: 1, ...bolt });
+    expect(response.body).toEqual({ id: 1, ...bolt, balance: 0 });
   });
 
   it.each(['999', 'abc', '1.5'])('answers 404 for the id %s', async (id) => {
@@ -194,9 +206,9 @@ describe('PATCH /products/:id', () => {
     const response = await patch(db, cookie, 1, change);
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ id: 1, ...bolt, ...change });
+    expect(response.body).toEqual({ id: 1, ...bolt, ...change, balance: 0 });
     const later = await request(createApp({ db })).get('/products/1').set('Cookie', cookie);
-    expect(later.body).toEqual({ id: 1, ...bolt, ...change });
+    expect(later.body).toEqual({ id: 1, ...bolt, ...change, balance: 0 });
   });
 
   it('trims the name and SKU', async () => {
@@ -205,7 +217,7 @@ describe('PATCH /products/:id', () => {
     const response = await patch(db, cookie, 1, { name: '  Nut ', sku: ' nUt-8 ' });
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ id: 1, name: 'Nut', sku: 'nUt-8', unit: 'piece' });
+    expect(response.body).toEqual({ id: 1, name: 'Nut', sku: 'nUt-8', unit: 'piece', balance: 0 });
   });
 
   it.each([['an empty body', {}] as [string, object], ...invalidFields])(
@@ -229,7 +241,7 @@ describe('PATCH /products/:id', () => {
     expect(response.status).toBe(409);
     expect(response.body.error.code).toBe('sku_taken');
     const later = await request(createApp({ db })).get('/products/1').set('Cookie', cookie);
-    expect(later.body).toEqual({ id: 1, ...bolt });
+    expect(later.body).toEqual({ id: 1, ...bolt, balance: 0 });
   });
 
   it.each(['999', 'abc'])('answers 404 for the id %s', async (id) => {
@@ -255,7 +267,7 @@ describe('DELETE /products/:id', () => {
     const one = await request(createApp({ db })).get('/products/1').set('Cookie', cookie);
     expect(one.status).toBe(404);
     const list = await request(createApp({ db })).get('/products').set('Cookie', cookie);
-    expect(list.body).toEqual([{ id: 2, ...bolt, sku: 'BOLT-10' }]);
+    expect(list.body).toEqual([{ id: 2, ...bolt, sku: 'BOLT-10', balance: 0 }]);
   });
 
   it.each(['999', 'abc'])('answers 404 for the id %s', async (id) => {
@@ -299,6 +311,106 @@ describe('access to Products', () => {
 
     expect(responses.map((response) => response.status)).toEqual([403, 403, 403]);
     const list = await request(app).get('/products').set('Cookie', cookie);
-    expect(list.body).toEqual([{ id: 1, ...bolt }]);
+    expect(list.body).toEqual([{ id: 1, ...bolt, balance: 0 }]);
+  });
+});
+
+describe('a Product with Movements', () => {
+  const flour = { name: 'Flour', sku: 'FL-1', unit: 'kilogram' };
+
+  // Bolts (Product 1) have a Balance of 10. Flour (Product 2) has no Movements.
+  async function createDbWithReceipt() {
+    const db = createDbWithStaff();
+    const cookie = await signIn(db, KEEPER);
+    await post(db, cookie, bolt);
+    await post(db, cookie, flour);
+    await receive(db, cookie, { productId: 1, quantity: 10 });
+    return { db, cookie, app: createApp({ db }) };
+  }
+
+  async function receive(
+    db: Db,
+    cookie: string,
+    ...lines: { productId: number; quantity: number }[]
+  ) {
+    const response = await request(createApp({ db }))
+      .post('/movements')
+      .set('Cookie', cookie)
+      .send({ kind: 'receipt', lines });
+    expect(response.status).toBe(201);
+  }
+
+  it.each([ADMIN, KEEPER, MANAGER])('shows its Balance to %s', async (email) => {
+    const { db, cookie: keeper, app } = await createDbWithReceipt();
+    await receive(db, keeper, { productId: 1, quantity: 5 }, { productId: 2, quantity: 1.1 });
+    const cookie = await signIn(db, email);
+
+    const list = await request(app).get('/products').set('Cookie', cookie);
+    const one = await request(app).get('/products/2').set('Cookie', cookie);
+
+    expect(list.body).toEqual([
+      { id: 1, ...bolt, balance: 15 },
+      { id: 2, ...flour, balance: 1.1 },
+    ]);
+    expect(one.body).toEqual({ id: 2, ...flour, balance: 1.1 });
+  });
+
+  it('has a Balance of exactly 0.3 after three Receipts of 0.1', async () => {
+    const { db, cookie, app } = await createDbWithReceipt();
+    for (let i = 0; i < 3; i++) await receive(db, cookie, { productId: 2, quantity: 0.1 });
+
+    const response = await request(app).get('/products/2').set('Cookie', cookie);
+
+    expect(response.body.balance).toBe(0.3);
+  });
+
+  it('refuses a Unit change with a 409 and changes nothing', async () => {
+    const { cookie, app } = await createDbWithReceipt();
+
+    const response = await request(app)
+      .patch('/products/1')
+      .set('Cookie', cookie)
+      .send({ name: 'Changed', unit: 'kilogram' });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: { code: 'unit_locked', message: expect.any(String) } });
+    const later = await request(app).get('/products/1').set('Cookie', cookie);
+    expect(later.body).toEqual({ id: 1, ...bolt, balance: 10 });
+  });
+
+  it('can still change its name and SKU, also with the current Unit in the body', async () => {
+    const { cookie, app } = await createDbWithReceipt();
+    const change = { name: 'Bolt M10', sku: 'BOLT-10', unit: 'piece' };
+
+    const response = await request(app).patch('/products/1').set('Cookie', cookie).send(change);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ id: 1, ...change, balance: 10 });
+  });
+
+  it('does not lock the Unit or the deletion of another Product', async () => {
+    const { cookie, app } = await createDbWithReceipt();
+
+    const changed = await request(app)
+      .patch('/products/2')
+      .set('Cookie', cookie)
+      .send({ unit: 'piece' });
+    const deleted = await request(app).delete('/products/2').set('Cookie', cookie);
+
+    expect(changed.status).toBe(200);
+    expect(deleted.status).toBe(204);
+  });
+
+  it('cannot be deleted', async () => {
+    const { cookie, app } = await createDbWithReceipt();
+
+    const response = await request(app).delete('/products/1').set('Cookie', cookie);
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: 'product_has_movements', message: expect.any(String) },
+    });
+    const later = await request(app).get('/products/1').set('Cookie', cookie);
+    expect(later.body).toEqual({ id: 1, ...bolt, balance: 10 });
   });
 });

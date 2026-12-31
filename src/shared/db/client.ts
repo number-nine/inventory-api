@@ -7,3 +7,6 @@ export function createDb(path: string) {
 }
 
 export type Db = ReturnType<typeof createDb>;
+
+// Accepts both the database and a transaction, for helpers that only read.
+export type DbReader = Pick<Db, 'select'>;

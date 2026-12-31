@@ -1,10 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const ROLES = ['admin', 'storekeeper', 'manager'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const UNITS = ['piece', 'kilogram'] as const;
+export type Unit = (typeof UNITS)[number];
+
+export const MOVEMENT_KINDS = ['receipt', 'write_off'] as const;
 
 export const employees = sqliteTable(
   'employees',
@@ -37,4 +40,34 @@ export const products = sqliteTable(
     unit: text('unit', { enum: UNITS }).notNull(),
   },
   (table) => [uniqueIndex('products_sku_unique').on(sql`lower(${table.sku})`)],
+);
+
+export const movements = sqliteTable('movements', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  kind: text('kind', { enum: MOVEMENT_KINDS }).notNull(),
+  recordedBy: integer('recorded_by')
+    .notNull()
+    .references(() => employees.id),
+  recordedAt: integer('recorded_at', { mode: 'timestamp_ms' }).notNull(),
+  comment: text('comment'),
+});
+
+export const movementLines = sqliteTable(
+  'movement_lines',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    movementId: integer('movement_id')
+      .notNull()
+      .references(() => movements.id),
+    productId: integer('product_id')
+      .notNull()
+      .references(() => products.id),
+    // In the smallest step of the Unit: whole pieces or tenths of a kilogram (ADR 0003).
+    quantity: integer('quantity').notNull(),
+  },
+  (table) => [
+    uniqueIndex('movement_lines_movement_product_unique').on(table.movementId, table.productId),
+    index('movement_lines_product_index').on(table.productId),
+    check('movement_lines_quantity_positive', sql`${table.quantity} > 0`),
+  ],
 );
