@@ -1,6 +1,6 @@
 # 03: Logout and change password
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02 (Login and default deny)
 
