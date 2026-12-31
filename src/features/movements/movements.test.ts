@@ -59,6 +59,10 @@ function receipt(...lines: { productId: number; quantity: number }[]) {
   return { kind: 'receipt', lines };
 }
 
+function writeOff(...lines: { productId: number; quantity: number }[]) {
+  return { kind: 'write_off', lines };
+}
+
 describe('POST /movements', () => {
   it('records a Receipt and returns the whole Movement', async () => {
     const { db, cookie } = await createWarehouse();
@@ -190,6 +194,157 @@ describe('POST /movements', () => {
   });
 });
 
+describe('POST /movements with a Write-off', () => {
+  // A warehouse with 10 bolts and 1.5 kg of flour, recorded as Movement 1.
+  async function createStockedWarehouse() {
+    const { db, cookie } = await createWarehouse();
+    const response = await post(
+      db,
+      cookie,
+      '/movements',
+      receipt({ productId: BOLT_ID, quantity: 10 }, { productId: FLOUR_ID, quantity: 1.5 }),
+    );
+    expect(response.status).toBe(201);
+    return { db, cookie };
+  }
+
+  async function balances(db: Db, cookie: string) {
+    const response = await get(db, cookie, '/products');
+    return Object.fromEntries(
+      response.body.map((product: { sku: string; balance: number }) => [
+        product.sku,
+        product.balance,
+      ]),
+    );
+  }
+
+  it('records the Write-off and lowers the Balance of each Product in it', async () => {
+    const { db, cookie } = await createStockedWarehouse();
+
+    const response = await post(db, cookie, '/movements', {
+      ...writeOff({ productId: FLOUR_ID, quantity: 0.4 }, { productId: BOLT_ID, quantity: 3 }),
+      comment: ' Damaged ',
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({
+      id: 2,
+      kind: 'write_off',
+      recordedAt: expect.any(String),
+      recordedBy: { id: 2, name: 'Keeper' },
+      comment: 'Damaged',
+      lines: [
+        { productId: FLOUR_ID, ...FLOUR, quantity: 0.4 },
+        { productId: BOLT_ID, ...BOLT, quantity: 3 },
+      ],
+    });
+    expect((await get(db, cookie, '/movements/2')).body).toEqual(response.body);
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 7, 'FL-1': 1.1 });
+  });
+
+  it('can take exactly the whole Balance, and the Products stay in the list', async () => {
+    const { db, cookie } = await createStockedWarehouse();
+
+    const response = await post(
+      db,
+      cookie,
+      '/movements',
+      writeOff({ productId: BOLT_ID, quantity: 10 }, { productId: FLOUR_ID, quantity: 1.5 }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 0, 'FL-1': 0 });
+  });
+
+  it('can take exactly 0.3 kilograms received as three times 0.1', async () => {
+    const { db, cookie } = await createWarehouse();
+    for (let i = 0; i < 3; i++) {
+      await post(db, cookie, '/movements', receipt({ productId: FLOUR_ID, quantity: 0.1 }));
+    }
+
+    const response = await post(
+      db,
+      cookie,
+      '/movements',
+      writeOff({ productId: FLOUR_ID, quantity: 0.3 }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 0, 'FL-1': 0 });
+  });
+
+  it.each([
+    ['pieces', BOLT_ID, 11, 'BOLT-8 (requested 11 piece, available 10 piece)'],
+    ['kilograms', FLOUR_ID, 1.6, 'FL-1 (requested 1.6 kilogram, available 1.5 kilogram)'],
+  ])('refuses one step more than the Balance in %s', async (_label, productId, quantity, text) => {
+    const { db, cookie } = await createStockedWarehouse();
+
+    const response = await post(db, cookie, '/movements', writeOff({ productId, quantity }));
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      error: { code: 'insufficient_stock', message: expect.stringContaining(text) },
+    });
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 10, 'FL-1': 1.5 });
+  });
+
+  it('is refused as a whole and names every short Product, but no other', async () => {
+    const { db, cookie } = await createStockedWarehouse();
+    await post(db, cookie, '/products', { name: 'Nut M8', sku: 'NUT-8', unit: 'piece' });
+
+    const response = await post(
+      db,
+      cookie,
+      '/movements',
+      writeOff(
+        { productId: BOLT_ID, quantity: 5 },
+        { productId: 3, quantity: 2 },
+        { productId: FLOUR_ID, quantity: 20.5 },
+      ),
+    );
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('insufficient_stock');
+    const { message } = response.body.error;
+    expect(message).toContain('NUT-8 (requested 2 piece, available 0 piece)');
+    expect(message).toContain('FL-1 (requested 20.5 kilogram, available 1.5 kilogram)');
+    expect(message).not.toContain('BOLT-8');
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 10, 'FL-1': 1.5, 'NUT-8': 0 });
+    expect((await get(db, cookie, '/movements/2')).status).toBe(404);
+  });
+
+  it('follows the same validation rules as a Receipt', async () => {
+    const { db, cookie } = await createStockedWarehouse();
+    const bolts = { productId: BOLT_ID, quantity: 1 };
+    const manyLines = Array.from({ length: 101 }, (_, i) => ({ productId: i + 1, quantity: 1 }));
+    // Each body with the start of the message, so that no case passes for another reason.
+    const invalid: [object, string][] = [
+      [writeOff({ productId: FLOUR_ID, quantity: 1.55 }), 'lines.0.quantity: Does not fit'],
+      [writeOff({ productId: BOLT_ID, quantity: 2.5 }), 'lines.0.quantity: Does not fit'],
+      [writeOff({ productId: BOLT_ID, quantity: 0 }), 'lines.0.quantity: Too small'],
+      [writeOff({ productId: BOLT_ID, quantity: -1 }), 'lines.0.quantity: Too small'],
+      [writeOff({ productId: BOLT_ID, quantity: 1_000_001 }), 'lines.0.quantity: Too big'],
+      [writeOff(), 'lines: Too small'],
+      [writeOff(...manyLines), 'lines: Too big'],
+      [writeOff(bolts, bolts), 'lines: A Product can occur only once'],
+      [writeOff(bolts, { productId: 999, quantity: 1 }), 'lines.1.productId: Unknown Product'],
+      [{ ...writeOff(bolts), comment: 'c'.repeat(1001) }, 'comment: Too big'],
+    ];
+
+    for (const [body, reason] of invalid) {
+      const response = await post(db, cookie, '/movements', body);
+      expect(response.status, reason).toBe(400);
+      expect(response.body.error).toEqual({
+        code: 'validation_error',
+        message: expect.stringContaining(reason),
+      });
+    }
+
+    expect(await balances(db, cookie)).toEqual({ 'BOLT-8': 10, 'FL-1': 1.5 });
+    expect((await get(db, cookie, '/movements/2')).status).toBe(404);
+  });
+});
+
 describe('GET /movements/:id', () => {
   it.each([ADMIN, KEEPER, MANAGER])('returns the recorded Movement to %s', async (email) => {
     const { db, cookie } = await createWarehouse();
@@ -264,14 +419,19 @@ describe('access to Movements', () => {
     expect(response.body.error.code).toBe('unauthorized');
   });
 
-  it.each([ADMIN, MANAGER])('answers 403 to a Receipt by %s', async (email) => {
+  it.each([
+    ['Receipt', ADMIN, receipt],
+    ['Receipt', MANAGER, receipt],
+    ['Write-off', ADMIN, writeOff],
+    ['Write-off', MANAGER, writeOff],
+  ])('answers 403 to a %s by %s', async (_label, email, movement) => {
     const { db, cookie } = await createWarehouse();
 
     const response = await post(
       db,
       await signIn(db, email),
       '/movements',
-      receipt({ productId: BOLT_ID, quantity: 1 }),
+      movement({ productId: BOLT_ID, quantity: 1 }),
     );
 
     expect(response.status).toBe(403);
