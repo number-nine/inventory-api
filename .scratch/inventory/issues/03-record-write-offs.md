@@ -1,6 +1,6 @@
 # 03: Record Write-offs
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02 (Record Receipts and show Balances)
 
