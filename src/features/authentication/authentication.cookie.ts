@@ -14,6 +14,13 @@ export function readCookie(header: string | undefined, name: string): string | u
   return undefined;
 }
 
+// Tells the browser to drop the cookie. Same attributes as the original, with Max-Age=0.
+export function clearedSessionCookie(production: boolean): string {
+  const attributes = [`${SESSION_COOKIE}=`, 'HttpOnly', 'SameSite=Lax', 'Path=/', 'Max-Age=0'];
+  if (production) attributes.push('Secure');
+  return attributes.join('; ');
+}
+
 export function sessionCookie(token: string, production: boolean): string {
   const attributes = [
     `${SESSION_COOKIE}=${token}`,

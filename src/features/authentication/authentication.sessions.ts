@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import type { Db } from '../../shared/db/client.js';
 import { employees, sessions } from '../../shared/db/schema.js';
 import type { AuthenticatedEmployee } from '../../shared/auth/authenticated-employee.js';
@@ -21,6 +21,21 @@ export function createSession(db: Db, employeeId: number): string {
     })
     .run();
   return token;
+}
+
+export function deleteSession(db: Db, sessionId: number): void {
+  db.delete(sessions).where(eq(sessions.id, sessionId)).run();
+}
+
+// Deletes every Session of an Employee except the one given.
+export function deleteOtherSessions(
+  db: Pick<Db, 'delete'>,
+  employeeId: number,
+  keepSessionId: number,
+): void {
+  db.delete(sessions)
+    .where(and(eq(sessions.employeeId, employeeId), ne(sessions.id, keepSessionId)))
+    .run();
 }
 
 // Finds the Employee of a valid Session. Deletes the Session row when it is expired.

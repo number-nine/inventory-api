@@ -1,17 +1,22 @@
 import { Router } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { verifyPassword } from '../../shared/auth/password.js';
+import { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from '../../shared/auth/password.js';
 import type { Db } from '../../shared/db/client.js';
 import { employees } from '../../shared/db/schema.js';
 import { AppError } from '../../shared/http/errors.js';
 import { parseBody } from '../../shared/http/validate.js';
-import { sessionCookie } from './authentication.cookie.js';
-import { createSession } from './authentication.sessions.js';
+import { clearedSessionCookie, sessionCookie } from './authentication.cookie.js';
+import { createSession, deleteOtherSessions, deleteSession } from './authentication.sessions.js';
 
 const loginBody = z.object({
   email: z.string().min(1).max(254),
   password: z.string().min(1).max(1024),
+});
+
+const changePasswordBody = z.object({
+  oldPassword: z.string().min(1).max(1024),
+  newPassword: z.string().min(MIN_PASSWORD_LENGTH).max(1024),
 });
 
 // Fixed hash of a throwaway password, made with the same cost as real hashes.
@@ -51,8 +56,34 @@ export function createLoginRouter(db: Db, { production }: { production: boolean 
 }
 
 // Protected routes: mounted after the authentication middleware.
-export function createAuthRouter() {
+export function createAuthRouter(db: Db, { production }: { production: boolean }) {
   const router = Router();
+
+  router.post('/auth/logout', (req, res) => {
+    deleteSession(db, req.sessionId!);
+    res.setHeader('Set-Cookie', clearedSessionCookie(production));
+    res.status(204).end();
+  });
+
+  router.post('/auth/change-password', async (req, res) => {
+    const { oldPassword, newPassword } = parseBody(changePasswordBody, req.body);
+    const employee = db
+      .select({ passwordHash: employees.passwordHash })
+      .from(employees)
+      .where(eq(employees.id, req.employee!.id))
+      .get();
+    // A wrong old password is a 400, not a 401: the Session is still valid.
+    if (employee === undefined || !(await verifyPassword(oldPassword, employee.passwordHash))) {
+      throw new AppError(400, 'wrong_old_password', 'The old password is wrong');
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    db.transaction((tx) => {
+      tx.update(employees).set({ passwordHash }).where(eq(employees.id, req.employee!.id)).run();
+      deleteOtherSessions(tx, req.employee!.id, req.sessionId!);
+    });
+    res.status(204).end();
+  });
 
   router.get('/auth/me', (req, res) => {
     const { id, email, name, role } = req.employee!;

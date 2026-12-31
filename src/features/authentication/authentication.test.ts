@@ -258,6 +258,162 @@ describe('GET /auth/me', () => {
   });
 });
 
+describe('POST /auth/logout', () => {
+  it('ends the Session, clears the cookie and makes the old cookie useless', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const cookie = cookieOf(await login(db));
+
+    const response = await request(app).post('/auth/logout').set('Cookie', cookie);
+
+    expect(response.status).toBe(204);
+    const header = response.headers['set-cookie']?.[0] ?? '';
+    expect(header).toMatch(/^session=;/);
+    expect(header).toContain('Max-Age=0');
+    expect(header).toContain('HttpOnly');
+    expect(header).toContain('Path=/');
+    expect((await request(app).get('/auth/me').set('Cookie', cookie)).status).toBe(401);
+  });
+
+  it('sets Secure on the cleared cookie in production', async () => {
+    const db = createDbWithAdmin();
+    const cookie = cookieOf(await login(db, undefined, undefined, true));
+
+    const response = await request(createApp({ db, production: true }))
+      .post('/auth/logout')
+      .set('Cookie', cookie);
+
+    expect(response.headers['set-cookie']?.[0]).toContain('Secure');
+  });
+
+  it('keeps the other Sessions of the Employee', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const first = cookieOf(await login(db));
+    const second = cookieOf(await login(db));
+
+    await request(app).post('/auth/logout').set('Cookie', first);
+
+    expect((await request(app).get('/auth/me').set('Cookie', second)).status).toBe(200);
+  });
+
+  it('answers 401 without a Session', async () => {
+    const response = await request(createApp({ db: createTestDb() })).post('/auth/logout');
+
+    expect(response.status).toBe(401);
+  });
+});
+
+describe('POST /auth/change-password', () => {
+  const NEW_PASSWORD = 'a brand new password';
+
+  function changePassword(
+    app: ReturnType<typeof createApp>,
+    cookie: string,
+    body: Record<string, unknown>,
+  ) {
+    return request(app).post('/auth/change-password').set('Cookie', cookie).send(body);
+  }
+
+  it('changes the password: the new one signs in and the old one does not', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const cookie = cookieOf(await login(db));
+
+    const response = await changePassword(app, cookie, {
+      oldPassword: PASSWORD,
+      newPassword: NEW_PASSWORD,
+    });
+
+    expect(response.status).toBe(204);
+    expect((await login(db, 'admin@example.com', NEW_PASSWORD)).status).toBe(200);
+    expect((await login(db, 'admin@example.com', PASSWORD)).status).toBe(401);
+  });
+
+  it('refuses a wrong old password and changes nothing', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const cookie = cookieOf(await login(db));
+
+    const response = await changePassword(app, cookie, {
+      oldPassword: 'not the old password',
+      newPassword: NEW_PASSWORD,
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      error: { code: 'wrong_old_password', message: expect.any(String) },
+    });
+    expect((await login(db)).status).toBe(200);
+    expect((await login(db, 'admin@example.com', NEW_PASSWORD)).status).toBe(401);
+    expect((await request(app).get('/auth/me').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('refuses a new password shorter than 12 characters with the common error format', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const cookie = cookieOf(await login(db));
+
+    const response = await changePassword(app, cookie, {
+      oldPassword: PASSWORD,
+      newPassword: 'short-11-ch',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      error: { code: 'validation_error', message: expect.stringContaining('newPassword') },
+    });
+    expect((await login(db)).status).toBe(200);
+  });
+
+  it('refuses a body without the old password', async () => {
+    const db = createDbWithAdmin();
+    const cookie = cookieOf(await login(db));
+
+    const response = await changePassword(createApp({ db }), cookie, {
+      newPassword: NEW_PASSWORD,
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('validation_error');
+  });
+
+  it('ends the other Sessions of the Employee and keeps the current one', async () => {
+    const db = createDbWithAdmin();
+    const app = createApp({ db });
+    const current = cookieOf(await login(db));
+    const other = cookieOf(await login(db));
+
+    await changePassword(app, current, { oldPassword: PASSWORD, newPassword: NEW_PASSWORD });
+
+    expect((await request(app).get('/auth/me').set('Cookie', current)).status).toBe(200);
+    expect((await request(app).get('/auth/me').set('Cookie', other)).status).toBe(401);
+  });
+
+  it('does not affect the Sessions of other Employees', async () => {
+    const db = createDbWithAdmin();
+    db.insert(employees)
+      .values({ email: 'worker@example.com', name: 'Worker', passwordHash, role: 'storekeeper' })
+      .run();
+    const app = createApp({ db });
+    const admin = cookieOf(await login(db));
+    const worker = cookieOf(await login(db, 'worker@example.com'));
+
+    await changePassword(app, admin, { oldPassword: PASSWORD, newPassword: NEW_PASSWORD });
+
+    expect((await request(app).get('/auth/me').set('Cookie', worker)).status).toBe(200);
+    expect((await login(db, 'worker@example.com')).status).toBe(200);
+  });
+
+  it('answers 401 without a Session', async () => {
+    const response = await request(createApp({ db: createTestDb() }))
+      .post('/auth/change-password')
+      .send({ oldPassword: PASSWORD, newPassword: NEW_PASSWORD });
+
+    expect(response.status).toBe(401);
+  });
+});
+
 describe('error format', () => {
   it('uses the common shape for 401 on a protected route', async () => {
     const response = await request(createApp({ db: createTestDb() })).get('/auth/me');

@@ -17,7 +17,7 @@ export function createApp({ db, production = false }: { db: Db; production?: boo
   app.use(createLoginRouter(db, { production }));
 
   app.use(requireSession(db));
-  app.use(createAuthRouter());
+  app.use(createAuthRouter(db, { production }));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
