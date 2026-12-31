@@ -1,6 +1,6 @@
 # 05: Update and deactivate Employees
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 04 (Create and list Employees)
 
