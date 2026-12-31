@@ -1,6 +1,6 @@
 # 04: Show the history of a Product
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02 (Record Receipts and show Balances)
 
