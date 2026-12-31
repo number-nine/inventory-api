@@ -1,6 +1,6 @@
 # 05: Record Corrections
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 03 (Record Write-offs), 04 (Show the history of a Product)
 

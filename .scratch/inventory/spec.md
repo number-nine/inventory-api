@@ -1,6 +1,6 @@
 # Inventory: Products, Movements and Balances
 
-Status: ready-for-agent
+Status: done
 
 Terms are defined in `GLOSSARY.md`. The storage model is explained in `docs/adr/0003-append-only-movements-with-computed-balance.md`.
 
