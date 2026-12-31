@@ -4,6 +4,8 @@ import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core
 export const ROLES = ['admin', 'storekeeper', 'manager'] as const;
 export type Role = (typeof ROLES)[number];
 
+export const UNITS = ['piece', 'kilogram'] as const;
+
 export const employees = sqliteTable(
   'employees',
   {
@@ -25,3 +27,14 @@ export const sessions = sqliteTable('sessions', {
     .references(() => employees.id),
   expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
 });
+
+export const products = sqliteTable(
+  'products',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    name: text('name').notNull(),
+    sku: text('sku').notNull(),
+    unit: text('unit', { enum: UNITS }).notNull(),
+  },
+  (table) => [uniqueIndex('products_sku_unique').on(sql`lower(${table.sku})`)],
+);

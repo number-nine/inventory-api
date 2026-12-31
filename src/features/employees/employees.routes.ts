@@ -6,6 +6,7 @@ import { requireRole } from '../../shared/auth/require-role.js';
 import type { Db } from '../../shared/db/client.js';
 import { ROLES, employees, sessions } from '../../shared/db/schema.js';
 import { AppError } from '../../shared/http/errors.js';
+import { parseId } from '../../shared/http/parse-id.js';
 import { parseBody } from '../../shared/http/validate.js';
 
 const createEmployeeBody = z.object({
@@ -70,8 +71,7 @@ export function createEmployeesRouter(db: Db) {
   });
 
   router.patch('/employees/:id', async (req, res) => {
-    const idParam = req.params['id'] ?? '';
-    const id = /^\d+$/.test(idParam) ? Number(idParam) : undefined;
+    const id = parseId(req.params['id']);
     const body = parseBody(updateEmployeeBody, req.body);
     // Hash before touching the database, so the database work below stays synchronous.
     const passwordHash =
