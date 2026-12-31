@@ -1,0 +1,1 @@
+ALTER TABLE `movements` ADD `corrects_movement_id` integer REFERENCES movements(id);

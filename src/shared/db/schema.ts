@@ -1,5 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import {
+  type AnySQLiteColumn,
+  check,
+  index,
+  integer,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 export const ROLES = ['admin', 'storekeeper', 'manager'] as const;
 export type Role = (typeof ROLES)[number];
@@ -50,6 +58,10 @@ export const movements = sqliteTable('movements', {
     .references(() => employees.id),
   recordedAt: integer('recorded_at', { mode: 'timestamp_ms' }).notNull(),
   comment: text('comment'),
+  // Set only on a Correction: the mistaken Movement that it fixes.
+  correctsMovementId: integer('corrects_movement_id').references(
+    (): AnySQLiteColumn => movements.id,
+  ),
 });
 
 export const movementLines = sqliteTable(

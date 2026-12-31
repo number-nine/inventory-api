@@ -16,22 +16,28 @@ import { parseBody } from '../../shared/http/validate.js';
 import { findProductsWithBalance } from '../../shared/inventory/balance.js';
 import { fromStoredQuantity, toStoredQuantity } from '../../shared/inventory/quantity.js';
 
-const createMovementBody = z.object({
-  kind: z.enum(MOVEMENT_KINDS),
-  comment: z.string().trim().max(1000).optional(),
-  lines: z
-    .array(
-      z.object({
-        productId: z.int().positive(),
-        quantity: z.number().positive().max(1_000_000),
+const createMovementBody = z
+  .object({
+    kind: z.enum(MOVEMENT_KINDS),
+    comment: z.string().trim().max(1000).optional(),
+    correctsMovementId: z.int().positive().optional(),
+    lines: z
+      .array(
+        z.object({
+          productId: z.int().positive(),
+          quantity: z.number().positive().max(1_000_000),
+        }),
+      )
+      .min(1)
+      .max(100)
+      .refine((lines) => new Set(lines.map((line) => line.productId)).size === lines.length, {
+        message: 'A Product can occur only once',
       }),
-    )
-    .min(1)
-    .max(100)
-    .refine((lines) => new Set(lines.map((line) => line.productId)).size === lines.length, {
-      message: 'A Product can occur only once',
-    }),
-});
+  })
+  .refine((body) => body.correctsMovementId === undefined || Boolean(body.comment), {
+    path: ['comment'],
+    message: 'A Correction needs a comment',
+  });
 
 type RequestedLine = z.output<typeof createMovementBody>['lines'][number];
 
@@ -53,6 +59,7 @@ function findMovement(db: DbReader, id: number) {
       recordedAt: movements.recordedAt,
       recordedBy: { id: employees.id, name: employees.name },
       comment: movements.comment,
+      correctsMovementId: movements.correctsMovementId,
     })
     .from(movements)
     .innerJoin(employees, eq(employees.id, movements.recordedBy))
@@ -97,6 +104,7 @@ function findHistory(db: DbReader, productId: number, before?: number) {
       recordedAt: movements.recordedAt,
       recordedBy: { id: employees.id, name: employees.name },
       comment: movements.comment,
+      correctsMovementId: movements.correctsMovementId,
     })
     .from(movementLines)
     .innerJoin(movements, eq(movements.id, movementLines.movementId))
@@ -164,6 +172,19 @@ function requireStock(db: DbReader, lines: RequestedLine[]) {
   }
 }
 
+// Refuses a reference to a Movement that does not exist. Call it before the insert: after it, a
+// Correction could refer to itself, which the foreign key allows.
+function requireCorrectedMovement(db: DbReader, id: number) {
+  const corrected = db
+    .select({ id: movements.id })
+    .from(movements)
+    .where(eq(movements.id, id))
+    .get();
+  if (corrected === undefined) {
+    throw new AppError(400, 'validation_error', 'correctsMovementId: Unknown Movement');
+  }
+}
+
 // Protected routes: mounted after the authentication middleware.
 // Every Employee can read Movements. Only a Storekeeper can record them.
 // Movements are append-only (ADR 0003): there is no route to change or delete one.
@@ -195,6 +216,9 @@ export function createMovementsRouter(db: Db) {
 
     const recorded = db.transaction((tx) => {
       const lines = toStoredLines(tx, body.lines);
+      if (body.correctsMovementId !== undefined) {
+        requireCorrectedMovement(tx, body.correctsMovementId);
+      }
       if (body.kind === 'write_off') requireStock(tx, body.lines);
       const { id } = tx
         .insert(movements)
@@ -204,6 +228,7 @@ export function createMovementsRouter(db: Db) {
           recordedAt: new Date(),
           // An empty comment counts as absent.
           comment: body.comment || null,
+          correctsMovementId: body.correctsMovementId,
         })
         .returning({ id: movements.id })
         .get();

@@ -80,6 +80,7 @@ describe('POST /movements', () => {
       recordedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/),
       recordedBy: { id: 2, name: 'Keeper' },
       comment: 'Paper no. 7',
+      correctsMovementId: null,
       lines: [
         { productId: FLOUR_ID, ...FLOUR, quantity: 1.5 },
         { productId: BOLT_ID, ...BOLT, quantity: 10 },
@@ -233,6 +234,7 @@ describe('POST /movements with a Write-off', () => {
       recordedAt: expect.any(String),
       recordedBy: { id: 2, name: 'Keeper' },
       comment: 'Damaged',
+      correctsMovementId: null,
       lines: [
         { productId: FLOUR_ID, ...FLOUR, quantity: 0.4 },
         { productId: BOLT_ID, ...BOLT, quantity: 3 },
@@ -345,6 +347,127 @@ describe('POST /movements with a Write-off', () => {
   });
 });
 
+describe('POST /movements with a Correction', () => {
+  it('fixes the Balance and shows the reference on the Correction only', async () => {
+    const { db, cookie } = await createWarehouse();
+    const mistaken = await post(
+      db,
+      cookie,
+      '/movements',
+      receipt({ productId: BOLT_ID, quantity: 100 }),
+    );
+
+    const correction = await post(db, cookie, '/movements', {
+      ...writeOff({ productId: BOLT_ID, quantity: 90 }),
+      comment: 'Received 10, not 100',
+      correctsMovementId: 1,
+    });
+
+    expect(correction.status).toBe(201);
+    expect(correction.body).toMatchObject({ id: 2, kind: 'write_off', correctsMovementId: 1 });
+    expect((await get(db, cookie, '/movements/2')).body).toEqual(correction.body);
+    expect((await get(db, cookie, `/products/${BOLT_ID}`)).body.balance).toBe(10);
+    const history = await get(db, cookie, `/products/${BOLT_ID}/movements`);
+    expect(history.body.items).toMatchObject([
+      { movementId: 2, kind: 'write_off', quantity: 90, correctsMovementId: 1 },
+      { movementId: 1, kind: 'receipt', quantity: 100, correctsMovementId: null },
+    ]);
+    expect(mistaken.body.correctsMovementId).toBeNull();
+    expect((await get(db, cookie, '/movements/1')).body).toEqual(mistaken.body);
+  });
+
+  it.each([
+    ['without a comment', undefined],
+    ['with an empty comment', ''],
+    ['with a blank comment', '   '],
+  ])('is refused %s, and nothing is recorded', async (_label, comment) => {
+    const { db, cookie } = await createWarehouse();
+    const bolts = { productId: BOLT_ID, quantity: 1 };
+    await post(db, cookie, '/movements', receipt(bolts));
+
+    for (const movement of [receipt(bolts), writeOff(bolts)]) {
+      const response = await post(db, cookie, '/movements', {
+        ...movement,
+        comment,
+        correctsMovementId: 1,
+      });
+      expect(response.status, movement.kind).toBe(400);
+      expect(response.body.error).toEqual({
+        code: 'validation_error',
+        message: expect.stringContaining('comment: '),
+      });
+    }
+
+    expect((await get(db, cookie, '/movements/2')).status).toBe(404);
+  });
+
+  it.each([
+    ['an unknown Movement', 999],
+    // The next free id: the Correction would refer to itself.
+    ['its own future id', 2],
+  ])('is refused when it refers to %s, and nothing is recorded', async (_label, reference) => {
+    const { db, cookie } = await createWarehouse();
+    const bolts = { productId: BOLT_ID, quantity: 1 };
+    await post(db, cookie, '/movements', receipt(bolts));
+
+    for (const movement of [receipt(bolts), writeOff(bolts)]) {
+      const response = await post(db, cookie, '/movements', {
+        ...movement,
+        comment: 'Wrong count',
+        correctsMovementId: reference,
+      });
+      expect(response.status, movement.kind).toBe(400);
+      expect(response.body.error).toEqual({
+        code: 'validation_error',
+        message: 'correctsMovementId: Unknown Movement',
+      });
+    }
+
+    expect((await get(db, cookie, '/movements/2')).status).toBe(404);
+    expect((await get(db, cookie, `/products/${BOLT_ID}`)).body.balance).toBe(1);
+  });
+
+  it('can contain other Products and quantities, and can itself be corrected', async () => {
+    const { db, cookie } = await createWarehouse();
+    await post(db, cookie, '/movements', receipt({ productId: BOLT_ID, quantity: 1 }));
+
+    const first = await post(db, cookie, '/movements', {
+      ...receipt({ productId: FLOUR_ID, quantity: 2.5 }),
+      comment: 'It was flour',
+      correctsMovementId: 1,
+    });
+    const second = await post(db, cookie, '/movements', {
+      ...writeOff({ productId: FLOUR_ID, quantity: 0.5 }),
+      comment: 'Weighed again',
+      correctsMovementId: 2,
+    });
+
+    expect(first.status).toBe(201);
+    expect(first.body.correctsMovementId).toBe(1);
+    expect(second.status).toBe(201);
+    expect(second.body.correctsMovementId).toBe(2);
+    expect((await get(db, cookie, '/movements/2')).body).toEqual(first.body);
+    expect((await get(db, cookie, `/products/${FLOUR_ID}`)).body.balance).toBe(2);
+  });
+
+  it('is refused with a 409 when it would make a Balance negative', async () => {
+    const { db, cookie } = await createWarehouse();
+    await post(db, cookie, '/movements', receipt({ productId: BOLT_ID, quantity: 100 }));
+    await post(db, cookie, '/movements', writeOff({ productId: BOLT_ID, quantity: 20 }));
+
+    const response = await post(db, cookie, '/movements', {
+      ...writeOff({ productId: BOLT_ID, quantity: 90 }),
+      comment: 'Received 10, not 100',
+      correctsMovementId: 1,
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('insufficient_stock');
+    expect((await get(db, cookie, `/products/${BOLT_ID}`)).body.balance).toBe(80);
+    expect((await get(db, cookie, '/movements/3')).status).toBe(404);
+  });
+});
+
 describe('GET /movements/:id', () => {
   it.each([ADMIN, KEEPER, MANAGER])('returns the recorded Movement to %s', async (email) => {
     const { db, cookie } = await createWarehouse();
@@ -402,6 +525,7 @@ describe('GET /products/:id/movements', () => {
             recordedAt: writtenOff.body.recordedAt,
             recordedBy: { id: 2, name: 'Keeper' },
             comment: null,
+            correctsMovementId: null,
           },
           {
             movementId: 1,
@@ -410,6 +534,7 @@ describe('GET /products/:id/movements', () => {
             recordedAt: received.body.recordedAt,
             recordedBy: { id: 2, name: 'Keeper' },
             comment: 'Paper no. 7',
+            correctsMovementId: null,
           },
         ],
         nextBefore: null,
