@@ -4,6 +4,7 @@ import {
   createAuthRouter,
   createLoginRouter,
 } from './features/authentication/authentication.routes.js';
+import { createEmployeesRouter } from './features/employees/employees.routes.js';
 import { createHealthRouter } from './features/health/health.routes.js';
 import type { Db } from './shared/db/client.js';
 import { errorHandler, notFoundHandler } from './shared/http/errors.js';
@@ -18,6 +19,7 @@ export function createApp({ db, production = false }: { db: Db; production?: boo
 
   app.use(requireSession(db));
   app.use(createAuthRouter(db, { production }));
+  app.use(createEmployeesRouter(db));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
