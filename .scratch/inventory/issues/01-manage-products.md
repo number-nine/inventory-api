@@ -1,6 +1,6 @@
 # 01: Manage Products
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: None (can start immediately)
 
