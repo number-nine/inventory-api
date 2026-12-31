@@ -1,6 +1,6 @@
 # 04: Create and list Employees
 
-Status: ready-for-agent
+Status: done
 
 Blocked by: 02 (Login and default deny)
 
