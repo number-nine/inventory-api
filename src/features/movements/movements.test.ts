@@ -372,6 +372,139 @@ describe('GET /movements/:id', () => {
   });
 });
 
+describe('GET /products/:id/movements', () => {
+  it.each([ADMIN, KEEPER, MANAGER])(
+    'returns only the Movements of the Product, newest first, to %s',
+    async (email) => {
+      const { db, cookie } = await createWarehouse();
+      const bolts = { productId: BOLT_ID, quantity: 2 };
+      const received = await post(db, cookie, '/movements', {
+        ...receipt(bolts, { productId: FLOUR_ID, quantity: 1.5 }),
+        comment: 'Paper no. 7',
+      });
+      await post(db, cookie, '/movements', receipt(bolts));
+      const writtenOff = await post(
+        db,
+        cookie,
+        '/movements',
+        writeOff(bolts, { productId: FLOUR_ID, quantity: 0.4 }),
+      );
+
+      const response = await get(db, await signIn(db, email), `/products/${FLOUR_ID}/movements`);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        items: [
+          {
+            movementId: 3,
+            kind: 'write_off',
+            quantity: 0.4,
+            recordedAt: writtenOff.body.recordedAt,
+            recordedBy: { id: 2, name: 'Keeper' },
+            comment: null,
+          },
+          {
+            movementId: 1,
+            kind: 'receipt',
+            quantity: 1.5,
+            recordedAt: received.body.recordedAt,
+            recordedBy: { id: 2, name: 'Keeper' },
+            comment: 'Paper no. 7',
+          },
+        ],
+        nextBefore: null,
+      });
+    },
+  );
+
+  // Records Receipts of 1, 2, ... bolts as Movements 1, 3, 5, ...
+  // The Movements between them contain only flour.
+  async function recordBoltHistory(db: Db, cookie: string, count: number) {
+    for (let quantity = 1; quantity <= count; quantity++) {
+      const bolts = await post(db, cookie, '/movements', receipt({ productId: BOLT_ID, quantity }));
+      expect(bolts.status).toBe(201);
+      await post(db, cookie, '/movements', receipt({ productId: FLOUR_ID, quantity: 1 }));
+    }
+  }
+
+  function quantities(response: { body: { items: { quantity: number }[] } }) {
+    return response.body.items.map((item) => item.quantity);
+  }
+
+  function countDown(from: number, to: number) {
+    return Array.from({ length: from - to + 1 }, (_, i) => from - i);
+  }
+
+  it('gives exactly 50 Movements as one last page', async () => {
+    const { db, cookie } = await createWarehouse();
+    await recordBoltHistory(db, cookie, 50);
+
+    const response = await get(db, cookie, `/products/${BOLT_ID}/movements`);
+
+    expect(quantities(response)).toEqual(countDown(50, 1));
+    expect(response.body.nextBefore).toBeNull();
+  });
+
+  it('gives 51 Movements as a page of 50 and a last page of 1', async () => {
+    const { db, cookie } = await createWarehouse();
+    await recordBoltHistory(db, cookie, 51);
+    const path = `/products/${BOLT_ID}/movements`;
+
+    const first = await get(db, cookie, path);
+    const last = await get(db, cookie, `${path}?before=${first.body.nextBefore}`);
+
+    expect(quantities(first)).toEqual(countDown(51, 2));
+    expect(first.body.nextBefore).toEqual(expect.any(Number));
+    expect(quantities(last)).toEqual([1]);
+    expect(last.body.nextBefore).toBeNull();
+  });
+
+  it('does not repeat or skip Movements when one is recorded between two pages', async () => {
+    const { db, cookie } = await createWarehouse();
+    await recordBoltHistory(db, cookie, 51);
+    const path = `/products/${BOLT_ID}/movements`;
+
+    const first = await get(db, cookie, path);
+    await post(db, cookie, '/movements', receipt({ productId: BOLT_ID, quantity: 99 }));
+    const last = await get(db, cookie, `${path}?before=${first.body.nextBefore}`);
+
+    expect(quantities(last)).toEqual([1]);
+  });
+
+  it('is empty for a Product without Movements', async () => {
+    const { db, cookie } = await createWarehouse();
+    await post(db, cookie, '/movements', receipt({ productId: BOLT_ID, quantity: 1 }));
+
+    const response = await get(db, cookie, `/products/${FLOUR_ID}/movements`);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ items: [], nextBefore: null });
+  });
+
+  it('refuses a "before" that is not a positive integer with a 400', async () => {
+    const { db, cookie } = await createWarehouse();
+    const invalid = ['', '0', '-1', '1.5', 'abc', '1e2', '0x10', '%201', '1&before=2'];
+
+    for (const before of invalid) {
+      const response = await get(db, cookie, `/products/${BOLT_ID}/movements?before=${before}`);
+      expect(response.status, before).toBe(400);
+      expect(response.body.error).toEqual({
+        code: 'validation_error',
+        message: expect.stringContaining('before: '),
+      });
+    }
+  });
+
+  it.each(['999', 'abc', '1.5'])('answers 404 for the Product id %s', async (id) => {
+    const { db, cookie } = await createWarehouse();
+
+    const response = await get(db, cookie, `/products/${id}/movements`);
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe('not_found');
+  });
+});
+
 describe('a recorded Movement', () => {
   it('still shows the name of an Employee who was deactivated later', async () => {
     const { db, cookie } = await createWarehouse();
@@ -411,6 +544,7 @@ describe('a recorded Movement', () => {
 describe('access to Movements', () => {
   it.each([
     ['get', '/movements/1'],
+    ['get', '/products/1/movements'],
     ['post', '/movements'],
   ] as const)('answers 401 to %s %s without a Session', async (method, path) => {
     const response = await request(createApp({ db: createTestDb() }))[method](path);

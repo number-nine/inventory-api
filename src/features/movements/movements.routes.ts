@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireRole } from '../../shared/auth/require-role.js';
 import type { Db, DbReader } from '../../shared/db/client.js';
@@ -35,6 +35,16 @@ const createMovementBody = z.object({
 
 type RequestedLine = z.output<typeof createMovementBody>['lines'][number];
 
+const HISTORY_PAGE_SIZE = 50;
+
+const historyQuery = z.object({
+  before: z
+    .string()
+    .regex(/^0*[1-9]\d*$/, 'Must be a positive integer')
+    .transform(Number)
+    .optional(),
+});
+
 function findMovement(db: DbReader, id: number) {
   const movement = db
     .select({
@@ -65,6 +75,46 @@ function findMovement(db: DbReader, id: number) {
     .all()
     .map((line) => ({ ...line, quantity: fromStoredQuantity(line.unit, line.quantity) }));
   return { ...movement, lines };
+}
+
+// One page of the Movements that contain the Product, newest first. With `before`, the page
+// starts below that Movement id, so new Movements do not shift the pages. Returns undefined
+// when the Product does not exist.
+function findHistory(db: DbReader, productId: number, before?: number) {
+  const product = db
+    .select({ unit: products.unit })
+    .from(products)
+    .where(eq(products.id, productId))
+    .get();
+  if (product === undefined) return undefined;
+
+  // One extra row shows whether there is a next page.
+  const rows = db
+    .select({
+      movementId: movements.id,
+      kind: movements.kind,
+      quantity: movementLines.quantity,
+      recordedAt: movements.recordedAt,
+      recordedBy: { id: employees.id, name: employees.name },
+      comment: movements.comment,
+    })
+    .from(movementLines)
+    .innerJoin(movements, eq(movements.id, movementLines.movementId))
+    .innerJoin(employees, eq(employees.id, movements.recordedBy))
+    .where(
+      and(
+        eq(movementLines.productId, productId),
+        before === undefined ? undefined : lt(movements.id, before),
+      ),
+    )
+    .orderBy(desc(movements.id))
+    .limit(HISTORY_PAGE_SIZE + 1)
+    .all();
+  const items = rows
+    .slice(0, HISTORY_PAGE_SIZE)
+    .map((row) => ({ ...row, quantity: fromStoredQuantity(product.unit, row.quantity) }));
+  const nextBefore = rows.length > HISTORY_PAGE_SIZE ? items.at(-1)!.movementId : null;
+  return { items, nextBefore };
 }
 
 // Converts the quantities to stored steps, which depends on the Unit of each Product.
@@ -127,6 +177,16 @@ export function createMovementsRouter(db: Db) {
       throw new AppError(404, 'not_found', 'Movement not found');
     }
     res.json(movement);
+  });
+
+  router.get('/products/:id/movements', (req, res) => {
+    const { before } = parseBody(historyQuery, req.query);
+    const id = parseId(req.params['id']);
+    const history = id === undefined ? undefined : findHistory(db, id, before);
+    if (history === undefined) {
+      throw new AppError(404, 'not_found', 'Product not found');
+    }
+    res.json(history);
   });
 
   router.post('/movements', requireRole('storekeeper'), (req, res) => {
